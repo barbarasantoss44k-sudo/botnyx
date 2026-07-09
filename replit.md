@@ -1,45 +1,59 @@
-# [Project name]
+# Botnyx
 
-_Replace the heading above with the project's name, and this line with one sentence describing what this app does for users._
+Bot de Discord com comandos de moderação, utilidade e diversão, construído com discord.js v14 e Node.js.
 
 ## Run & Operate
 
-- `pnpm --filter @workspace/api-server run dev` — run the API server (port 5000)
-- `pnpm run typecheck` — full typecheck across all packages
-- `pnpm run build` — typecheck + build all packages
-- `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from the OpenAPI spec
-- `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
-- Required env: `DATABASE_URL` — Postgres connection string
+- `pnpm --filter @workspace/api-server run dev` — inicia o servidor e o bot Discord
+- `pnpm run typecheck` — verifica tipos em todos os pacotes
 
 ## Stack
 
 - pnpm workspaces, Node.js 24, TypeScript 5.9
 - API: Express 5
-- DB: PostgreSQL + Drizzle ORM
-- Validation: Zod (`zod/v4`), `drizzle-zod`
-- API codegen: Orval (from OpenAPI spec)
-- Build: esbuild (CJS bundle)
+- Discord: discord.js v14
+- Build: esbuild (ESM bundle)
 
 ## Where things live
 
-_Populate as you build — short repo map plus pointers to the source-of-truth file for DB schema, API contracts, theme files, etc._
+- `artifacts/api-server/src/bot/` — código do bot Discord
+- `artifacts/api-server/src/bot/commands/` — comandos slash individuais
+- `artifacts/api-server/src/bot/index.ts` — cliente Discord, carregamento de comandos
+- `artifacts/api-server/src/bot/deploy-commands.ts` — registro dos slash commands na API do Discord
+
+## Comandos disponíveis
+
+### Moderação
+- `/ban` — Bane um membro
+- `/kick` — Expulsa um membro
+- `/timeout` — Silencia temporariamente
+- `/clear` — Apaga mensagens em massa
+
+### Utilidade
+- `/ping` — Latência do bot
+- `/userinfo` — Info de um usuário
+- `/serverinfo` — Info do servidor
+- `/avatar` — Ver avatar de alguém
+- `/help` — Lista de comandos
+
+### Diversão
+- `/8ball` — Bola mágica
+- `/roll` — Rolar dados (ex: 2d6)
+- `/coinflip` — Cara ou coroa
 
 ## Architecture decisions
 
-_Populate as you build — non-obvious choices a reader couldn't infer from the code (3-5 bullets)._
-
-## Product
-
-_Describe the high-level user-facing capabilities of this app once they exist._
+- Bot inicia junto com o servidor Express no mesmo processo (`src/index.ts`)
+- Comandos slash são registrados globalmente via Discord REST API na inicialização
+- Todos os comandos de moderação usam `interaction.inCachedGuild()` para evitar crashes em DMs
+- Intent `MessageContent` removido (privilegiado e desnecessário para slash commands)
 
 ## User preferences
 
-_Populate as you build — explicit user instructions worth remembering across sessions._
+_Populate as you build._
 
 ## Gotchas
 
-_Populate as you build — sharp edges, "always run X before Y" rules._
-
-## Pointers
-
-- See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and package details
+- O bot precisa das permissões corretas no servidor Discord (Administrator ou permissões específicas por comando)
+- O cargo do bot deve estar acima dos cargos dos usuários que ele vai moderar
+- Comandos slash globais podem levar até 1 hora para aparecer em novos servidores após o primeiro registro
