@@ -2,6 +2,7 @@ package br.com.botnyx;
 
 import br.com.botnyx.commands.config.NyxBoasVindas;
 import br.com.botnyx.database.DatabaseManager;
+import br.com.botnyx.listeners.AutoRoleListener;
 import br.com.botnyx.listeners.BotaoListener;
 import br.com.botnyx.listeners.ComandoListener;
 import br.com.botnyx.listeners.MensagemListener;
@@ -56,7 +57,8 @@ public class Main {
                         new ComandoListener(gerenciador),     // Listener de slash commands
                         new BotaoListener(),                   // Listener de botões
                         new MensagemListener(),                // Listener de mensagens (pontos)
-                        new NyxBoasVindas()                    // Listener de boas-vindas (GuildMemberJoin)
+                        new NyxBoasVindas(),                   // Listener de boas-vindas (GuildMemberJoin)
+                        new AutoRoleListener()                 // Listener de auto role (GuildMemberJoin)
                 )
                 .setStatus(OnlineStatus.ONLINE)
                 .setActivity(Activity.watching("use /nyxajuda"))

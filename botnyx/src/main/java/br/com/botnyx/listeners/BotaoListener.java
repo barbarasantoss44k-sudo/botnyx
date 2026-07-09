@@ -6,8 +6,6 @@ import net.dv8tion.jda.api.Permission;
 import net.dv8tion.jda.api.entities.Guild;
 import net.dv8tion.jda.api.entities.Member;
 import net.dv8tion.jda.api.entities.Role;
-import net.dv8tion.jda.api.entities.channel.ChannelType;
-import net.dv8tion.jda.api.entities.channel.concrete.Category;
 import net.dv8tion.jda.api.entities.channel.concrete.TextChannel;
 import net.dv8tion.jda.api.events.interaction.component.ButtonInteractionEvent;
 import net.dv8tion.jda.api.hooks.ListenerAdapter;
@@ -20,11 +18,13 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.util.EnumSet;
+import java.util.List;
 
 /**
  * Listener responsável por tratar cliques em botões.
- * Gerencia verificação e sistema de tickets.
+ * Gerencia: verificação de membros, abertura e fechamento de tickets.
  */
 public class BotaoListener extends ListenerAdapter {
 
@@ -47,15 +47,28 @@ public class BotaoListener extends ListenerAdapter {
     // Verificação
     // ─────────────────────────────────────────────────────────────────────────
 
-    /** Entrega o cargo de verificação ao usuário que clicou no botão. */
+    /**
+     * Processa o clique no botão de verificação.
+     *
+     * Fluxo:
+     *  1. Carrega cargo_final, cargo_inicial e canal_logs do banco
+     *  2. Se o membro já tem cargo_final → já está verificado
+     *  3. Se cargo_inicial configurado e membro o possui →
+     *       remove cargo_inicial + adiciona cargo_final em UMA única requisição REST
+     *  4. Caso contrário, apenas adiciona cargo_final
+     *  5. Registra no canal de logs, se configurado
+     */
     private void tratarVerificacao(ButtonInteractionEvent evento) {
-        Guild guild = evento.getGuild();
+        Guild  guild  = evento.getGuild();
         Member membro = evento.getMember();
         if (guild == null || membro == null) return;
 
         evento.deferReply(true).queue();
 
-        String sql = "SELECT cargo_id FROM verificacao WHERE guild_id = ?";
+        String sql = """
+            SELECT cargo_id, cargo_inicial_id, canal_logs_id
+            FROM verificacao WHERE guild_id = ?
+        """;
 
         try (Connection conn = DatabaseManager.conectar();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
@@ -64,33 +77,102 @@ public class BotaoListener extends ListenerAdapter {
             ResultSet rs = stmt.executeQuery();
 
             if (!rs.next()) {
-                evento.getHook().sendMessage("❌ A verificação não está configurada neste servidor.").queue();
+                evento.getHook().sendMessage(
+                        "❌ A verificação não está configurada neste servidor."
+                ).queue();
                 return;
             }
 
-            String cargoId = rs.getString("cargo_id");
-            Role cargo = guild.getRoleById(cargoId);
+            String cargoFinalId   = rs.getString("cargo_id");
+            String cargoInicialId = rs.getString("cargo_inicial_id");
+            String canalLogsId    = rs.getString("canal_logs_id");
 
-            if (cargo == null) {
-                evento.getHook().sendMessage("❌ O cargo de verificação não foi encontrado.").queue();
+            Role cargoFinal = guild.getRoleById(cargoFinalId);
+            if (cargoFinal == null) {
+                evento.getHook().sendMessage(
+                        "❌ O cargo de verificação não foi encontrado. Peça a um administrador para reconfigurar com `/nyxverificacao configurar`."
+                ).queue();
                 return;
             }
 
-            // Verifica se já possui o cargo
-            if (membro.getRoles().contains(cargo)) {
+            // Já verificado: possui o cargo final
+            if (membro.getRoles().contains(cargoFinal)) {
                 evento.getHook().sendMessage("✅ Você já está verificado(a)!").queue();
                 return;
             }
 
-            guild.addRoleToMember(membro, cargo).queue(
-                    ok -> evento.getHook().sendMessage("✅ Você foi verificado(a) com sucesso!").queue(),
-                    err -> evento.getHook().sendMessage("❌ Não consegui entregar o cargo. Verifique as permissões do bot.").queue()
-            );
+            Role cargoInicial = cargoInicialId != null ? guild.getRoleById(cargoInicialId) : null;
+
+            if (cargoInicial != null && membro.getRoles().contains(cargoInicial)) {
+                // ── Troca atômica: remove cargo inicial + adiciona cargo final em 1 requisição ──
+                guild.modifyMemberRoles(membro, List.of(cargoFinal), List.of(cargoInicial)).queue(
+                        ok -> {
+                            evento.getHook().sendMessageEmbeds(new EmbedBuilder()
+                                    .setColor(new Color(0, 204, 100))
+                                    .setTitle("✅ Verificado com sucesso!")
+                                    .setDescription("Você agora tem acesso completo ao servidor, " + membro.getAsMention() + "!")
+                                    .setFooter("Botnyx • Verificação")
+                                    .build()).queue();
+                            registrarLog(guild, canalLogsId, membro, cargoInicial, cargoFinal);
+                        },
+                        err -> {
+                            log.error("[Verificação] Falha ao trocar cargos de {}: {}", membro.getUser().getAsTag(), err.getMessage());
+                            evento.getHook().sendMessage(
+                                    "❌ Não consegui aplicar os cargos. Verifique se o bot tem permissão **Gerenciar Cargos** e se seus cargos estão na hierarquia correta."
+                            ).queue();
+                        }
+                );
+            } else {
+                // ── Apenas adiciona o cargo final (sem cargo inicial configurado ou usuário não o possui) ──
+                guild.addRoleToMember(membro, cargoFinal).queue(
+                        ok -> {
+                            evento.getHook().sendMessageEmbeds(new EmbedBuilder()
+                                    .setColor(new Color(0, 204, 100))
+                                    .setTitle("✅ Verificado com sucesso!")
+                                    .setDescription("Você agora tem acesso completo ao servidor, " + membro.getAsMention() + "!")
+                                    .setFooter("Botnyx • Verificação")
+                                    .build()).queue();
+                            registrarLog(guild, canalLogsId, membro, null, cargoFinal);
+                        },
+                        err -> {
+                            log.error("[Verificação] Falha ao entregar cargo a {}: {}", membro.getUser().getAsTag(), err.getMessage());
+                            evento.getHook().sendMessage(
+                                    "❌ Não consegui entregar o cargo de verificação. Verifique as permissões do bot."
+                            ).queue();
+                        }
+                );
+            }
 
         } catch (SQLException e) {
-            log.error("Erro ao tratar verificação: {}", e.getMessage(), e);
-            evento.getHook().sendMessage("❌ Erro interno. Tente novamente.").queue();
+            log.error("[Verificação] Erro interno: {}", e.getMessage(), e);
+            evento.getHook().sendMessage("❌ Erro interno. Tente novamente em instantes.").queue();
         }
+    }
+
+    /**
+     * Registra a ação de verificação no canal de logs, se configurado.
+     */
+    private void registrarLog(Guild guild, String canalLogsId,
+                               Member membro, Role cargoRemovido, Role cargoAdicionado) {
+        if (canalLogsId == null) return;
+        TextChannel canalLogs = guild.getTextChannelById(canalLogsId);
+        if (canalLogs == null) return;
+
+        EmbedBuilder logEmbed = new EmbedBuilder()
+                .setColor(new Color(0, 180, 80))
+                .setTitle("🔰 Membro Verificado")
+                .addField("Membro",          membro.getAsMention(), true)
+                .addField("Cargo adicionado", cargoAdicionado.getAsMention(), true)
+                .addField("Cargo removido",
+                        cargoRemovido != null ? cargoRemovido.getAsMention() : "Nenhum", true)
+                .setThumbnail(membro.getUser().getEffectiveAvatarUrl())
+                .setTimestamp(Instant.now())
+                .setFooter("Botnyx • Logs de Verificação");
+
+        canalLogs.sendMessageEmbeds(logEmbed.build()).queue(
+                ok  -> {},
+                err -> log.warn("[Verificação] Falha ao enviar log: {}", err.getMessage())
+        );
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -99,13 +181,12 @@ public class BotaoListener extends ListenerAdapter {
 
     /** Cria um canal de ticket privado para o usuário. */
     private void tratarAbrirTicket(ButtonInteractionEvent evento) {
-        Guild guild = evento.getGuild();
+        Guild  guild  = evento.getGuild();
         Member membro = evento.getMember();
         if (guild == null || membro == null) return;
 
         evento.deferReply(true).queue();
 
-        // Verifica se o usuário já tem um ticket aberto
         String sqlVerifica = "SELECT canal_id FROM tickets_abertos WHERE guild_id = ? AND user_id = ?";
         String sqlConfig   = "SELECT * FROM tickets_config WHERE guild_id = ?";
 
@@ -134,22 +215,25 @@ public class BotaoListener extends ListenerAdapter {
                     return;
                 }
 
-                String categoriaId    = rs.getString("categoria_id");
-                String cargoEquipeId  = rs.getString("cargo_equipe_id");
-                String titulo         = rs.getString("titulo");
+                String categoriaId   = rs.getString("categoria_id");
+                String cargoEquipeId = rs.getString("cargo_equipe_id");
+                String titulo        = rs.getString("titulo");
 
-                // Cria o canal de texto privado
-                String nomeCanalTicket = "ticket-" + membro.getUser().getName().toLowerCase()
-                        .replaceAll("[^a-z0-9-]", "").substring(0, Math.min(20,
-                                membro.getUser().getName().toLowerCase().replaceAll("[^a-z0-9-]", "").length()));
+                // Nome do canal (sanitizado)
+                String nomeBase = membro.getUser().getName().toLowerCase()
+                        .replaceAll("[^a-z0-9-]", "");
+                if (nomeBase.isEmpty()) nomeBase = membro.getId();
+                String nomeCanalTicket = "ticket-" + nomeBase.substring(0, Math.min(20, nomeBase.length()));
 
                 guild.createTextChannel(nomeCanalTicket)
                         .setParent(categoriaId != null ? guild.getCategoryById(categoriaId) : null)
-                        .addRolePermissionOverride(guild.getPublicRole().getIdLong(), null, EnumSet.of(Permission.VIEW_CHANNEL))
-                        .addMemberPermissionOverride(membro.getIdLong(), EnumSet.of(Permission.VIEW_CHANNEL, Permission.MESSAGE_SEND), null)
+                        .addRolePermissionOverride(guild.getPublicRole().getIdLong(),
+                                null, EnumSet.of(Permission.VIEW_CHANNEL))
+                        .addMemberPermissionOverride(membro.getIdLong(),
+                                EnumSet.of(Permission.VIEW_CHANNEL, Permission.MESSAGE_SEND), null)
                         .queue(canal -> {
 
-                            // Adiciona permissões para a equipe, se configurada
+                            // Permissões da equipe de suporte
                             if (cargoEquipeId != null) {
                                 Role cargoEquipe = guild.getRoleById(cargoEquipeId);
                                 if (cargoEquipe != null) {
@@ -161,10 +245,10 @@ public class BotaoListener extends ListenerAdapter {
                                 }
                             }
 
-                            // Registra o ticket no banco
+                            // Persiste o ticket
                             registrarTicket(canal.getId(), guild.getId(), membro.getId());
 
-                            // Envia a mensagem inicial no ticket
+                            // Mensagem inicial
                             EmbedBuilder embed = new EmbedBuilder()
                                     .setColor(new Color(88, 101, 242))
                                     .setTitle("🎫 " + titulo)
@@ -177,20 +261,22 @@ public class BotaoListener extends ListenerAdapter {
                             canal.sendMessageEmbeds(embed.build())
                                     .addActionRow(fecharBtn)
                                     .queue(
-                                        ok -> evento.getHook().sendMessage("✅ Ticket criado: " + canal.getAsMention()).queue(),
-                                        err -> {
-                                            log.error("Falha ao enviar mensagem no ticket: {}", err.getMessage());
-                                            evento.getHook().sendMessage("⚠️ Canal criado, mas houve erro ao enviar a mensagem inicial.").queue();
-                                        }
+                                            ok  -> evento.getHook().sendMessage("✅ Ticket criado: " + canal.getAsMention()).queue(),
+                                            err -> {
+                                                log.error("[Ticket] Falha ao enviar mensagem inicial: {}", err.getMessage());
+                                                evento.getHook().sendMessage("⚠️ Canal criado, mas houve erro ao enviar a mensagem inicial.").queue();
+                                            }
                                     );
                         }, err -> {
-                            log.error("Falha ao criar canal de ticket: {}", err.getMessage());
-                            evento.getHook().sendMessage("❌ Não consegui criar o canal do ticket. Verifique as permissões do bot.").queue();
+                            log.error("[Ticket] Falha ao criar canal: {}", err.getMessage());
+                            evento.getHook().sendMessage(
+                                    "❌ Não consegui criar o canal do ticket. Verifique as permissões do bot."
+                            ).queue();
                         });
             }
 
         } catch (SQLException e) {
-            log.error("Erro ao abrir ticket: {}", e.getMessage(), e);
+            log.error("[Ticket] Erro ao abrir ticket: {}", e.getMessage(), e);
             evento.getHook().sendMessage("❌ Erro ao criar o ticket. Tente novamente.").queue();
         }
     }
@@ -199,7 +285,7 @@ public class BotaoListener extends ListenerAdapter {
     // Tickets — Fechar
     // ─────────────────────────────────────────────────────────────────────────
 
-    /** Fecha o ticket deletando o canal após confirmação. */
+    /** Fecha o ticket deletando o canal após 5 segundos. */
     private void tratarFecharTicket(ButtonInteractionEvent evento) {
         if (evento.getGuild() == null || evento.getMember() == null) return;
 
@@ -208,9 +294,7 @@ public class BotaoListener extends ListenerAdapter {
         String canalId = evento.getChannel().getId();
         String guildId = evento.getGuild().getId();
 
-        // Remove o registro do banco
         String sqlDel = "DELETE FROM tickets_abertos WHERE canal_id = ? AND guild_id = ?";
-
         try (Connection conn = DatabaseManager.conectar();
              PreparedStatement stmt = conn.prepareStatement(sqlDel)) {
 
@@ -219,20 +303,21 @@ public class BotaoListener extends ListenerAdapter {
             stmt.executeUpdate();
 
         } catch (SQLException e) {
-            log.error("Erro ao fechar ticket no banco: {}", e.getMessage(), e);
+            log.error("[Ticket] Erro ao fechar ticket no banco: {}", e.getMessage(), e);
         }
 
-        // Envia mensagem de encerramento e deleta o canal após 5 segundos
         EmbedBuilder embed = new EmbedBuilder()
                 .setColor(Color.RED)
                 .setTitle("🔒 Ticket Encerrado")
                 .setDescription("Este ticket foi fechado por " + evento.getMember().getAsMention()
                         + ".\n\nO canal será deletado em **5 segundos**.");
 
-        evento.getHook().sendMessageEmbeds(embed.build()).queue(msg -> {
-            TextChannel canal = evento.getChannel().asTextChannel();
-            canal.delete().queueAfter(5, java.util.concurrent.TimeUnit.SECONDS);
-        });
+        evento.getHook().sendMessageEmbeds(embed.build()).queue(msg ->
+                evento.getChannel().asTextChannel().delete()
+                        .queueAfter(5, java.util.concurrent.TimeUnit.SECONDS,
+                                ok  -> {},
+                                err -> log.warn("[Ticket] Falha ao deletar canal {}: {}", canalId, err.getMessage()))
+        );
     }
 
     /** Persiste um ticket aberto no banco de dados. */
@@ -246,7 +331,7 @@ public class BotaoListener extends ListenerAdapter {
             stmt.setLong(4, System.currentTimeMillis());
             stmt.executeUpdate();
         } catch (SQLException e) {
-            log.error("Erro ao registrar ticket: {}", e.getMessage(), e);
+            log.error("[Ticket] Erro ao registrar ticket: {}", e.getMessage(), e);
         }
     }
 }

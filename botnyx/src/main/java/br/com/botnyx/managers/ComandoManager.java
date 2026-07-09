@@ -4,6 +4,7 @@ import br.com.botnyx.commands.IComando;
 import br.com.botnyx.commands.ajuda.NyxAjuda;
 import br.com.botnyx.commands.ajuda.NyxPainel;
 import br.com.botnyx.commands.cargo.NyxCargo;
+import br.com.botnyx.commands.config.NyxAutoRole;
 import br.com.botnyx.commands.config.NyxBoasVindas;
 import br.com.botnyx.commands.config.NyxTicket;
 import br.com.botnyx.commands.config.NyxVerificacao;
@@ -38,6 +39,7 @@ public class ComandoManager {
         // ── Registra todos os comandos disponíveis ─────────────────────────────
         registrar(new NyxAjuda());
         registrar(new NyxPainel());
+        registrar(new NyxAutoRole());
         registrar(new NyxBoasVindas());
         registrar(new NyxVerificacao());
         registrar(new NyxTicket());

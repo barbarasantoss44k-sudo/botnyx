@@ -107,11 +107,44 @@ public class DatabaseManager {
                 )
             """);
 
+            // ── Configuração de auto role por servidor ─────────────────────────────
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS auto_role (
+                    guild_id    TEXT PRIMARY KEY,
+                    cargo_id    TEXT NOT NULL
+                )
+            """);
+
+            // ── Migração: adiciona colunas novas à tabela verificacao ──────────────
+            // SQLite não suporta IF NOT EXISTS em ALTER TABLE; usamos try-catch por coluna
+            executarMigracao(conn, "ALTER TABLE verificacao ADD COLUMN cargo_inicial_id TEXT");
+            executarMigracao(conn, "ALTER TABLE verificacao ADD COLUMN canal_logs_id TEXT");
+
             log.info("Banco de dados inicializado com sucesso.");
 
         } catch (SQLException e) {
             log.error("Erro ao inicializar o banco de dados: {}", e.getMessage(), e);
             System.exit(1);
+        }
+    }
+
+    /**
+     * Executa uma instrução DDL de migração (ex.: ALTER TABLE ADD COLUMN).
+     * Ignora silenciosamente o erro "duplicate column name" caso a coluna já exista,
+     * pois o SQLite não suporta IF NOT EXISTS em ALTER TABLE.
+     */
+    private static void executarMigracao(Connection conn, String sql) {
+        try (var stmt = conn.createStatement()) {
+            stmt.execute(sql);
+        } catch (SQLException e) {
+            // SQLite retorna código 1 (SQLITE_ERROR) e mensagem "duplicate column name: X"
+            // quando a coluna já existe — isso é esperado em re-inicializações; ignorar silenciosamente.
+            String msg = e.getMessage() != null ? e.getMessage().toLowerCase() : "";
+            boolean jaExiste = msg.contains("duplicate column name")  // SQLite JDBC (xerial)
+                            || msg.contains("already exists");         // variante menos comum
+            if (!jaExiste) {
+                log.warn("Migração não aplicada: [{}] — {}", sql, e.getMessage());
+            }
         }
     }
 }
